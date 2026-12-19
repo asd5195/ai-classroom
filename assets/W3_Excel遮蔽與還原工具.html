@@ -1,0 +1,788 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Excel 資料遮蔽與還原</title>
+  <!-- 外部依賴：SheetJS，用於讀寫 .xlsx；開啟本頁時需要連網載入。 -->
+  <script src="https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js"></script>
+  <style>
+    :root { font-family: system-ui, "Noto Sans TC", sans-serif; color: #17212b; }
+    body { max-width: 1100px; margin: 0 auto; padding: 20px; line-height: 1.55; }
+    h1 { font-size: 1.6rem; }
+    h2 { font-size: 1.25rem; margin-top: 0; }
+    section { border: 1px solid #cbd5e1; border-radius: 10px; padding: 18px; margin: 18px 0; }
+    label { display: inline-block; margin: 8px 12px 8px 0; }
+    button, input, select { font: inherit; }
+    button { padding: 6px 11px; margin: 4px 5px 4px 0; cursor: pointer; }
+    button:disabled { cursor: not-allowed; }
+    input[type="search"] { max-width: 100%; width: 320px; padding: 5px; }
+    select { max-width: 100%; }
+    .warning { background: #fff3d5; border-left: 4px solid #a65900; padding: 10px; }
+    .status { min-height: 1.5em; font-weight: 600; white-space: pre-wrap; }
+    .error { color: #a11919; }
+    .ok { color: #08652b; }
+    .muted { color: #526173; }
+    .fields { max-height: 240px; overflow: auto; border: 1px solid #cbd5e1; padding: 8px; }
+    .fields label { display: block; margin: 3px; overflow-wrap: anywhere; }
+    .table-wrap { max-height: 360px; overflow: auto; }
+    table { border-collapse: collapse; }
+    th, td { border: 1px solid #cbd5e1; padding: 5px 8px; white-space: nowrap; }
+    th { background: #f1f5f9; }
+    [hidden] { display: none !important; }
+  </style>
+</head>
+<body>
+  <header>
+    <label for="language" data-i18n="language">介面語言</label>
+    <select id="language" aria-label="Language">
+      <option value="zh">繁體中文</option>
+      <option value="en">English</option>
+    </select>
+    <h1 data-i18n="title">Excel 資料遮蔽與還原</h1>
+    <p data-i18n="intro">選取一張工作表及要遮蔽的欄位。檔案在本機瀏覽器處理；原始檔不會被覆寫。</p>
+    <p class="warning" data-i18n="warning">重要：還原對照檔含原始資料，請另外妥善保管，不要提供給 AI，也不要與遮蔽後 Excel 一起分享。隨機代碼替換不是加密，也不保證完全匿名化。</p>
+    <p id="libraryStatus" class="status"></p>
+  </header>
+
+  <section>
+    <h2 data-i18n="maskTitle">1. 遮蔽資料</h2>
+    <label>
+      <span data-i18n="sourceFile">選取原始 .xlsx</span><br>
+      <input id="sourceFile" type="file" accept=".xlsx">
+    </label>
+    <div>
+      <label for="sheetSelect" data-i18n="sheet">工作表</label>
+      <select id="sheetSelect" disabled></select>
+    </div>
+    <p id="sourceInfo" class="muted"></p>
+
+    <div id="selectionArea" hidden>
+      <label for="fieldSearch" data-i18n="search">搜尋欄位名稱或欄位字母</label><br>
+      <input id="fieldSearch" type="search" autocomplete="off">
+      <div>
+        <button id="selectAll" type="button" data-i18n="selectAll">全選</button>
+        <button id="clearAll" type="button" data-i18n="clearAll">取消全選</button>
+        <span id="selectedCount"></span>
+      </div>
+      <div id="fieldList" class="fields"></div>
+      <h3 data-i18n="preview">預覽：前 10 筆資料</h3>
+      <div id="sourcePreview" class="table-wrap"></div>
+    </div>
+
+    <button id="maskButton" type="button" disabled data-i18n="maskButton">產生遮蔽檔與還原對照檔</button>
+    <p id="maskStatus" class="status" role="status" aria-live="polite"></p>
+    <button id="downloadMasked" type="button" hidden data-i18n="downloadMasked">下載遮蔽後 Excel</button>
+    <button id="downloadMap" type="button" hidden data-i18n="downloadMap">下載還原對照檔 JSON</button>
+  </section>
+
+  <section>
+    <h2 data-i18n="restoreTitle">2. 獨立還原</h2>
+    <p data-i18n="restoreIntro">關閉並重新開啟工具後，仍可匯入遮蔽後 Excel 與對應的 JSON 對照檔。整列排序可以還原；請勿修改儲存格內容。</p>
+    <label>
+      <span data-i18n="maskedFile">遮蔽後 .xlsx</span><br>
+      <input id="maskedFile" type="file" accept=".xlsx">
+    </label>
+    <label>
+      <span data-i18n="mapFile">對應的 .json 對照檔</span><br>
+      <input id="mapFile" type="file" accept=".json,application/json">
+    </label>
+    <div>
+      <button id="restoreButton" type="button" data-i18n="restoreButton">檢查並產生還原後 Excel</button>
+      <button id="downloadRestored" type="button" hidden data-i18n="downloadRestored">下載還原後 Excel</button>
+    </div>
+    <p id="restoreStatus" class="status" role="status" aria-live="polite"></p>
+  </section>
+
+  <section>
+    <h2 data-i18n="limitsTitle">適用範圍</h2>
+    <p data-i18n="limits">適用於一般 .xlsx 資料表（含 Excel「格式化表格」）。只輸出所選工作表，重新建立儲存格，不保留原始格式、日期顯示格式、表格樣式、篩選設定、版面或其他工作表。偵測到公式、合併儲存格、註解、超連結及部分非資料表內容時會停止處理。文字格式的前導零會保留；若 Excel 原本已把前導零轉成數字格式，本工具無法找回。</p>
+  </section>
+
+<script>
+"use strict";
+
+const I18N = {
+  zh: {
+    language: "介面語言",
+    title: "Excel 資料遮蔽與還原",
+    intro: "選取一張工作表及要遮蔽的欄位。檔案在本機瀏覽器處理；原始檔不會被覆寫。",
+    warning: "重要：還原對照檔含原始資料，請另外妥善保管，不要提供給 AI，也不要與遮蔽後 Excel 一起分享。隨機代碼替換不是加密，也不保證完全匿名化。",
+    maskTitle: "1. 遮蔽資料",
+    sourceFile: "選取原始 .xlsx",
+    sheet: "工作表",
+    search: "搜尋欄位名稱或欄位字母",
+    selectAll: "全選",
+    clearAll: "取消全選",
+    preview: "預覽：前 10 筆資料",
+    maskButton: "產生遮蔽檔與還原對照檔",
+    downloadMasked: "下載遮蔽後 Excel",
+    downloadMap: "下載還原對照檔 JSON",
+    restoreTitle: "2. 獨立還原",
+    restoreIntro: "關閉並重新開啟工具後，仍可匯入遮蔽後 Excel 與對應的 JSON 對照檔。整列排序可以還原；請勿修改儲存格內容。",
+    maskedFile: "遮蔽後 .xlsx",
+    mapFile: "對應的 .json 對照檔",
+    restoreButton: "檢查並產生還原後 Excel",
+    downloadRestored: "下載還原後 Excel",
+    limitsTitle: "適用範圍",
+    limits: "適用於一般 .xlsx 資料表（含 Excel「格式化表格」）。只輸出所選工作表，重新建立儲存格，不保留原始格式、日期顯示格式、表格樣式、篩選設定、版面或其他工作表。偵測到公式、合併儲存格、註解、超連結及部分非資料表內容時會停止處理。文字格式的前導零會保留；若 Excel 原本已把前導零轉成數字格式，本工具無法找回。",
+    libOK: "Excel 程式庫已載入；檔案處理在本機瀏覽器進行。",
+    libFail: "無法載入 SheetJS。請確認網路連線、CDN 可用，然後重新開啟網頁。",
+    noFile: "請先選取檔案。",
+    fileType: "請選取有效的 .xlsx 檔案。",
+    zipError: "不是可辨識的 .xlsx ZIP 檔，或檔案結構不受支援。",
+    unsupportedPackage: "檔案包含圖表、圖片、外部連結、樞紐分析、嵌入物件或其他不支援的套件內容；已停止處理。偵測到：{0}",
+    sheetMissing: "找不到指定的工作表。",
+    emptySheet: "工作表沒有可用的第一列欄名或資料範圍。",
+    unsupportedCell: "工作表包含公式、合併儲存格、註解、超連結或不支援的儲存格型別；位置：{0}。已停止處理。",
+    chooseField: "請至少選取一個欄位。",
+    counts: "資料列：{0}；欄位：{1}。",
+    selected: "已選取 {0} 個欄位",
+    loading: "讀取檔案中…",
+    processing: "處理中，請勿重複執行…",
+    checking: "檢查檔案與對照關係中…",
+    sourceReady: "工作表已載入。請選取要遮蔽的欄位。",
+    maskDone: "遮蔽完成。請分別下載 Excel 和 JSON；JSON 含原始資料，務必另行保管。",
+    restoreDone: "檢查通過，還原後 Excel 已產生。",
+    failed: "處理失敗：{0}",
+    needPair: "請同時選取遮蔽後 Excel 與對應的 JSON 對照檔。",
+    badMap: "對照檔格式、版本、欄位或對照項目不正確。",
+    noMarker: "Excel 缺少本工具寫入的處理識別碼；無法確認檔案是否相符。",
+    mismatch: "Excel 與對照檔不符：處理識別碼、工作表、欄位或第一列欄名不一致。",
+    changed: "Excel 內容與對照檔記錄的遮蔽結果不符；可能有內容變動、缺列或新增列。允許整列重新排序，但不會猜測還原。",
+    missingCode: "第 {0} 列、{1} 欄的代碼「{2}」不在對照檔內；已停止還原。",
+    blankName: "（空白欄名）",
+    busy: "另一項操作正在進行，請稍候。",
+    unknown: "未知錯誤"
+  },
+  en: {
+    language: "Interface language",
+    title: "Excel Data Masking and Restoration",
+    intro: "Choose one worksheet and the columns to mask. Files are processed in your browser; the source file is not overwritten.",
+    warning: "Important: The restoration map contains original data. Store it separately and securely. Do not provide it to AI or share it with the masked Excel file. Random-code replacement is not encryption or guaranteed anonymization.",
+    maskTitle: "1. Mask data",
+    sourceFile: "Choose source .xlsx",
+    sheet: "Worksheet",
+    search: "Search column name or letter",
+    selectAll: "Select all",
+    clearAll: "Clear selection",
+    preview: "Preview: first 10 data rows",
+    maskButton: "Create masked Excel and restoration map",
+    downloadMasked: "Download masked Excel",
+    downloadMap: "Download restoration map JSON",
+    restoreTitle: "2. Independent restoration",
+    restoreIntro: "You can reopen this tool later and import the masked Excel and matching JSON map. Sorting whole rows is supported; do not edit cell contents.",
+    maskedFile: "Masked .xlsx",
+    mapFile: "Matching .json map",
+    restoreButton: "Verify and create restored Excel",
+    downloadRestored: "Download restored Excel",
+    limitsTitle: "Scope",
+    limits: "For ordinary .xlsx data tables, including Excel structured tables. Only the selected worksheet is exported; cells are rebuilt, so formatting, displayed date formats, table styles, filter settings, layout, and other sheets are not preserved. Detected formulas, merged cells, comments, hyperlinks, and some non-table features stop processing. Leading zeros stored as text are preserved; zeros already lost through Excel number conversion cannot be recovered.",
+    libOK: "Excel library loaded. File processing takes place in your browser.",
+    libFail: "SheetJS could not load. Check your connection and CDN availability, then reopen this page.",
+    noFile: "Select a file first.",
+    fileType: "Select a valid .xlsx file.",
+    zipError: "This is not a recognizable .xlsx ZIP file, or its structure is unsupported.",
+    unsupportedPackage: "The file contains charts, images, external links, pivot tables, embedded objects, or other unsupported package content. Processing stopped. Detected: {0}",
+    sheetMissing: "The specified worksheet was not found.",
+    emptySheet: "The worksheet has no usable first header row or data range.",
+    unsupportedCell: "The worksheet contains a formula, merged cell, comment, hyperlink, or unsupported cell type at {0}. Processing stopped.",
+    chooseField: "Select at least one column.",
+    counts: "Data rows: {0}; columns: {1}.",
+    selected: "{0} columns selected",
+    loading: "Reading file…",
+    processing: "Processing; duplicate runs are disabled…",
+    checking: "Checking files and mappings…",
+    sourceReady: "Worksheet loaded. Select columns to mask.",
+    maskDone: "Masking complete. Download the Excel and JSON separately; the JSON contains original data and must be protected.",
+    restoreDone: "Checks passed. Restored Excel is ready.",
+    failed: "Processing failed: {0}",
+    needPair: "Select both the masked Excel and its matching JSON map.",
+    badMap: "The map's format, version, columns, or entries are invalid.",
+    noMarker: "The Excel file lacks this tool's processing ID; the pair cannot be verified.",
+    mismatch: "Excel and map do not match: processing ID, worksheet, columns, or header row differs.",
+    changed: "Excel contents differ from the recorded masked result. Cells or rows may have changed. Whole-row sorting is allowed; restoration will not be guessed.",
+    missingCode: "Code “{2}” at row {0}, column {1} is missing from the map. Restoration stopped.",
+    blankName: "(blank header)",
+    busy: "Another operation is running. Please wait.",
+    unknown: "Unknown error"
+  }
+};
+
+const $ = id => document.getElementById(id);
+let lang = "zh";
+let busy = false;
+let sourceBook = null;
+let currentSheet = null;
+let selected = new Set();
+let sourceFileName = "";
+const downloads = { masked: null, map: null, restored: null };
+const messages = {
+  libraryStatus: null, maskStatus: null, restoreStatus: null
+};
+
+function tr(key, ...args) {
+  let text = I18N[lang][key] || key;
+  args.forEach((arg, i) => { text = text.replaceAll(`{${i}}`, String(arg)); });
+  return text;
+}
+function showStatus(id, key, args = [], kind = "") {
+  messages[id] = { key, args, kind };
+  const node = $(id);
+  node.textContent = key ? tr(key, ...args) : "";
+  node.classList.toggle("error", kind === "error");
+  node.classList.toggle("ok", kind === "ok");
+}
+function err(key, ...args) {
+  const e = new Error(key);
+  e.displayKey = key;
+  e.displayArgs = args;
+  return e;
+}
+function errorText(e) {
+  return e && e.displayKey
+    ? tr(e.displayKey, ...(e.displayArgs || []))
+    : (e && e.message ? e.message : tr("unknown"));
+}
+function setBusy(value) {
+  busy = value;
+  for (const id of ["sourceFile", "sheetSelect", "fieldSearch",
+                    "selectAll", "clearAll", "maskButton",
+                    "maskedFile", "mapFile", "restoreButton"]) {
+    const el = $(id);
+    if (id === "sheetSelect") el.disabled = value || !sourceBook;
+    else if (id === "maskButton") el.disabled = value || !currentSheet;
+    else el.disabled = value;
+  }
+}
+function setDownload(kind, blob, name) {
+  if (downloads[kind]) URL.revokeObjectURL(downloads[kind].url);
+  downloads[kind] = blob ? { url: URL.createObjectURL(blob), name } : null;
+  const id = {
+    masked: "downloadMasked", map: "downloadMap",
+    restored: "downloadRestored"
+  }[kind];
+  $(id).hidden = !blob;
+}
+function saveDownload(kind) {
+  const item = downloads[kind];
+  if (!item) return;
+  const a = document.createElement("a");
+  a.href = item.url;
+  a.download = item.name;
+  document.body.append(a);
+  a.click();
+  a.remove();
+}
+window.addEventListener("beforeunload", () => {
+  Object.values(downloads).forEach(item => {
+    if (item) URL.revokeObjectURL(item.url);
+  });
+});
+
+/* Read ZIP central-directory names without extracting file contents.
+   Reject known non-table XLSX parts that this data-table exporter cannot retain. */
+function checkPackage(buffer) {
+  const v = new DataView(buffer);
+  const length = v.byteLength;
+  if (length < 22 || v.getUint32(0, true) !== 0x04034b50)
+    throw err("zipError");
+
+  let end = -1;
+  for (let p = length - 22; p >= Math.max(0, length - 65557); p--) {
+    if (v.getUint32(p, true) === 0x06054b50) {
+      end = p; break;
+    }
+  }
+  if (end < 0) throw err("zipError");
+  const count = v.getUint16(end + 10, true);
+  let pos = v.getUint32(end + 16, true);
+  if (count === 0xffff || pos === 0xffffffff) throw err("zipError");
+
+  const decoder = new TextDecoder("utf-8");
+  let seenWorkbook = false;
+  // Excel structured tables (xl/tables/table*.xml) are ordinary data ranges.
+  // The exporter rebuilds cell values only; table styles/filters/metadata are not copied.
+  // Keep blocking unsupported parts, including root-level connection/comment parts.
+  const blocked = /^(?:xl\/(?:drawings|charts|media|externalLinks|pivotTables|pivotCache|slicers|slicerCaches|connections|embeddings|queryTables|ctrlProps|activeX|threadedComments|comments|persons|printerSettings)\/|xl\/(?:vbaProject\.bin|calcChain\.xml|connections\.xml|comments[^/]*\.xml)$)/i;
+  for (let i = 0; i < count; i++) {
+    if (pos + 46 > length || v.getUint32(pos, true) !== 0x02014b50)
+      throw err("zipError");
+    const n = v.getUint16(pos + 28, true);
+    const extra = v.getUint16(pos + 30, true);
+    const comment = v.getUint16(pos + 32, true);
+    if (pos + 46 + n + extra + comment > length) throw err("zipError");
+    const path = decoder.decode(new Uint8Array(buffer, pos + 46, n));
+    if (path === "xl/workbook.xml") seenWorkbook = true;
+    if (blocked.test(path)) throw err("unsupportedPackage", path);
+    pos += 46 + n + extra + comment;
+  }
+  if (!seenWorkbook) throw err("zipError");
+}
+async function readXlsx(file) {
+  if (!file || !/\.xlsx$/i.test(file.name)) throw err("fileType");
+  if (typeof XLSX === "undefined") throw err("libFail");
+  const buffer = await file.arrayBuffer();
+  checkPackage(buffer);
+  try {
+    return XLSX.read(buffer, {
+      type: "array", cellFormula: true, cellDates: false,
+      cellHTML: false, cellNF: false, cellStyles: false
+    });
+  } catch (_) {
+    throw err("zipError");
+  }
+}
+function validateSheet(ws) {
+  if (!ws || !ws["!ref"]) throw err("emptySheet");
+  if (ws["!merges"] && ws["!merges"].length)
+    throw err("unsupportedCell", "merged range");
+  const range = XLSX.utils.decode_range(ws["!ref"]);
+  for (const [address, cell] of Object.entries(ws)) {
+    if (address.startsWith("!")) continue;
+    if (!/^[A-Z]+[1-9][0-9]*$/i.test(address)) continue;
+    if (cell && (
+      cell.f != null || cell.F != null || cell.l != null ||
+      (cell.c && cell.c.length) ||
+      !["s", "str", "n", "b", "z"].includes(cell.t)
+    )) throw err("unsupportedCell", address);
+  }
+  if (range.e.r < 0 || range.e.c < 0) throw err("emptySheet");
+  return range;
+}
+function valueCell(ws, row, col) {
+  const cell = ws[XLSX.utils.encode_cell({ r: row, c: col })];
+  if (!cell || cell.t === "z" || cell.v == null || cell.v === "")
+    return null;
+  const t = cell.t === "str" ? "s" : cell.t;
+  if (!["s", "n", "b"].includes(t) ||
+      (t === "n" && (!Number.isFinite(cell.v) || typeof cell.v !== "number")) ||
+      (t === "s" && typeof cell.v !== "string") ||
+      (t === "b" && typeof cell.v !== "boolean"))
+    throw err("unsupportedCell", XLSX.utils.encode_cell({ r: row, c: col }));
+  return { t, v: cell.v };
+}
+function put(ws, row, col, cell) {
+  if (cell) ws[XLSX.utils.encode_cell({ r: row, c: col })] =
+    { t: cell.t, v: cell.v };
+}
+function makeSheet(rowCount, colCount) {
+  return { "!ref": XLSX.utils.encode_range({
+    s: { r: 0, c: 0 },
+    e: { r: Math.max(0, rowCount - 1), c: colCount - 1 }
+  }) };
+}
+function headersOf(ws, cols) {
+  return Array.from({ length: cols }, (_, c) => valueCell(ws, 0, c));
+}
+function same(a, b) { return JSON.stringify(a) === JSON.stringify(b); }
+function colName(c) { return XLSX.utils.encode_col(c); }
+function sheetStats() {
+  const range = validateSheet(currentSheet);
+  const cols = range.e.c + 1;
+  const rows = range.e.r;
+  $("sourceInfo").textContent = tr("counts", rows, cols);
+  return { cols, rows };
+}
+function refreshFields() {
+  if (!currentSheet) return;
+  const { cols } = sheetStats();
+  const search = $("fieldSearch").value.trim().toLocaleLowerCase();
+  const list = $("fieldList");
+  list.replaceChildren();
+  const fragment = document.createDocumentFragment();
+  for (let c = 0; c < cols; c++) {
+    const header = valueCell(currentSheet, 0, c);
+    const original = header === null ? "" : String(header.v);
+    const letter = colName(c);
+    if (search &&
+        !original.toLocaleLowerCase().includes(search) &&
+        !letter.toLowerCase().includes(search)) continue;
+    const label = document.createElement("label");
+    const check = document.createElement("input");
+    check.type = "checkbox";
+    check.checked = selected.has(c);
+    check.addEventListener("change", () => {
+      if (check.checked) selected.add(c);
+      else selected.delete(c);
+      updateCount();
+    });
+    label.append(check, document.createTextNode(
+      ` ${letter}｜${original || tr("blankName")}`
+    ));
+    fragment.append(label);
+  }
+  list.append(fragment);
+  updateCount();
+}
+function updateCount() {
+  $("selectedCount").textContent = tr("selected", selected.size);
+}
+function preview(ws, container) {
+  const range = validateSheet(ws);
+  const cols = range.e.c + 1;
+  const table = document.createElement("table");
+  const head = document.createElement("tr");
+  for (let c = 0; c < cols; c++) {
+    const th = document.createElement("th");
+    const cell = valueCell(ws, 0, c);
+    th.textContent = `${colName(c)}｜${cell ? String(cell.v) : tr("blankName")}`;
+    head.append(th);
+  }
+  table.append(head);
+  for (let r = 1; r <= Math.min(range.e.r, 10); r++) {
+    const trNode = document.createElement("tr");
+    for (let c = 0; c < cols; c++) {
+      const td = document.createElement("td");
+      const cell = valueCell(ws, r, c);
+      td.textContent = cell === null ? "" : String(cell.v);
+      trNode.append(td);
+    }
+    table.append(trNode);
+  }
+  $(container).replaceChildren(table);
+}
+function loadSelectedSheet() {
+  currentSheet = null;
+  selected.clear();
+  $("fieldSearch").value = "";
+  $("selectionArea").hidden = true;
+  $("maskButton").disabled = true;
+  setDownload("masked", null);
+  setDownload("map", null);
+  const name = $("sheetSelect").value;
+  const ws = sourceBook && sourceBook.Sheets[name];
+  if (!ws) throw err("sheetMissing");
+  validateSheet(ws);
+  currentSheet = ws;
+  $("selectionArea").hidden = false;
+  $("maskButton").disabled = busy;
+  refreshFields();
+  preview(ws, "sourcePreview");
+  showStatus("maskStatus", "sourceReady");
+}
+function randomHex(bytes = 16) {
+  const b = new Uint8Array(bytes);
+  crypto.getRandomValues(b);
+  return Array.from(b, x => x.toString(16).padStart(2, "0")).join("").toUpperCase();
+}
+function randomId() {
+  return typeof crypto.randomUUID === "function"
+    ? crypto.randomUUID() : randomHex(16);
+}
+function yieldToBrowser() {
+  return new Promise(resolve => setTimeout(resolve, 0));
+}
+function rowSignature(ws, r, cols) {
+  const values = [];
+  for (let c = 0; c < cols; c++) values.push(valueCell(ws, r, c));
+  return JSON.stringify(values);
+}
+async function digestRows(ws, rows, cols) {
+  const signatures = [];
+  for (let r = 1; r <= rows; r++) {
+    signatures.push(rowSignature(ws, r, cols));
+    if (r % 400 === 0) await yieldToBrowser();
+  }
+  signatures.sort(); // Sorting whole rows does not alter this multiset.
+  const bytes = new TextEncoder().encode(JSON.stringify(signatures));
+  const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
+  return Array.from(hash, x => x.toString(16).padStart(2, "0")).join("");
+}
+function xlsxBlob(ws, sheetName, id) {
+  const book = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(book, ws, sheetName);
+  book.Props = {
+    Title: "HR data table",
+    Subject: "HRMASK:1:" + id
+  };
+  const bytes = XLSX.write(book, { bookType: "xlsx", type: "array" });
+  return new Blob([bytes], {
+    type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+  });
+}
+function safeBaseName(name) {
+  return name.replace(/\.xlsx$/i, "").replace(/[\\/:*?"<>|]/g, "_") || "data";
+}
+function mapCellValid(cell) {
+  return cell && typeof cell === "object" && !Array.isArray(cell) &&
+    ((cell.t === "s" && typeof cell.v === "string" && cell.v !== "") ||
+     (cell.t === "n" && typeof cell.v === "number" &&
+      Number.isFinite(cell.v)) ||
+     (cell.t === "b" && typeof cell.v === "boolean"));
+}
+
+async function runMask() {
+  if (busy) return;
+  if (!currentSheet) {
+    showStatus("maskStatus", "noFile", [], "error"); return;
+  }
+  if (!selected.size) {
+    showStatus("maskStatus", "chooseField", [], "error"); return;
+  }
+  setBusy(true);
+  setDownload("masked", null);
+  setDownload("map", null);
+  showStatus("maskStatus", "processing");
+  try {
+    const sheetName = $("sheetSelect").value;
+    const source = currentSheet;
+    const range = validateSheet(source);
+    const cols = range.e.c + 1;
+    const rows = range.e.r;
+    const selectedColumns = [...selected].sort((a, b) => a - b);
+    const maps = new Map();
+    const usedCodes = new Set();
+    const columns = selectedColumns.map(index => {
+      const column = { index, entries: [] };
+      maps.set(index, new Map());
+      return column;
+    });
+    const columnByIndex = new Map(columns.map(col => [col.index, col]));
+    const output = makeSheet(rows + 1, cols);
+    for (let c = 0; c < cols; c++)
+      put(output, 0, c, valueCell(source, 0, c));
+
+    for (let r = 1; r <= rows; r++) {
+      for (let c = 0; c < cols; c++) {
+        const original = valueCell(source, r, c);
+        if (!original) continue;
+        if (!maps.has(c)) {
+          put(output, r, c, original);
+          continue;
+        }
+        const key = JSON.stringify(original);
+        const map = maps.get(c);
+        let code = map.get(key);
+        if (!code) {
+          do { code = "M" + randomHex(16); }
+          while (usedCodes.has(code));
+          usedCodes.add(code);
+          map.set(key, code);
+          columnByIndex.get(c).entries.push({
+            type: original.t, value: original.v, code
+          });
+        }
+        put(output, r, c, { t: "s", v: code });
+      }
+      if (r % 400 === 0) await yieldToBrowser();
+    }
+
+    const id = randomId();
+    const metadata = {
+      format: "HRMASK-MAP",
+      version: 1,
+      id,
+      sheetName,
+      columnCount: cols,
+      rowCount: rows,
+      headers: headersOf(source, cols),
+      columns,
+      maskedDigest: await digestRows(output, rows, cols)
+    };
+    const masked = xlsxBlob(output, sheetName, id);
+    const mapBlob = new Blob([JSON.stringify(metadata, null, 2)], {
+      type: "application/json;charset=utf-8"
+    });
+    const base = safeBaseName(sourceFileName);
+    setDownload("masked", masked, `${base}_masked.xlsx`);
+    setDownload("map", mapBlob, `${base}_restoration_map.json`);
+    showStatus("maskStatus", "maskDone", [], "ok");
+  } catch (e) {
+    showStatus("maskStatus", "failed", [errorText(e)], "error");
+  } finally {
+    setBusy(false);
+  }
+}
+function validateMap(m) {
+  if (!m || m.format !== "HRMASK-MAP" || m.version !== 1 ||
+      typeof m.id !== "string" || !/^[a-fA-F0-9-]{32,36}$/.test(m.id) ||
+      typeof m.sheetName !== "string" || !m.sheetName ||
+      !Number.isSafeInteger(m.columnCount) || m.columnCount < 1 ||
+      !Number.isSafeInteger(m.rowCount) || m.rowCount < 0 ||
+      !Array.isArray(m.headers) || m.headers.length !== m.columnCount ||
+      !Array.isArray(m.columns) || !m.columns.length ||
+      typeof m.maskedDigest !== "string" ||
+      !/^[a-f0-9]{64}$/.test(m.maskedDigest))
+    throw err("badMap");
+
+  for (const h of m.headers)
+    if (h !== null && !mapCellValid(h)) throw err("badMap");
+
+  const indexes = new Set();
+  const lookups = new Map();
+  for (const col of m.columns) {
+    if (!col || !Number.isSafeInteger(col.index) ||
+        col.index < 0 || col.index >= m.columnCount ||
+        indexes.has(col.index) || !Array.isArray(col.entries))
+      throw err("badMap");
+    indexes.add(col.index);
+    const codes = new Map();
+    const originals = new Set();
+    for (const entry of col.entries) {
+      if (!entry || typeof entry !== "object" ||
+          !mapCellValid({ t: entry.type, v: entry.value }) ||
+          typeof entry.code !== "string" ||
+          !/^M[A-F0-9]{32}$/.test(entry.code) ||
+          codes.has(entry.code))
+        throw err("badMap");
+      const originalKey = JSON.stringify([entry.type, entry.value]);
+      if (originals.has(originalKey)) throw err("badMap");
+      originals.add(originalKey);
+      codes.set(entry.code, { t: entry.type, v: entry.value });
+    }
+    lookups.set(col.index, codes);
+  }
+  return lookups;
+}
+async function runRestore() {
+  if (busy) return;
+  const excel = $("maskedFile").files[0];
+  const json = $("mapFile").files[0];
+  if (!excel || !json) {
+    showStatus("restoreStatus", "needPair", [], "error"); return;
+  }
+  setBusy(true);
+  setDownload("restored", null);
+  showStatus("restoreStatus", "checking");
+  try {
+    let metadata;
+    try {
+      metadata = JSON.parse(await json.text());
+    } catch (_) {
+      throw err("badMap");
+    }
+    const lookups = validateMap(metadata);
+    const book = await readXlsx(excel);
+    if (!book.Props ||
+        book.Props.Subject !== "HRMASK:1:" + metadata.id)
+      throw err("noMarker");
+    if (book.SheetNames.length !== 1 ||
+        book.SheetNames[0] !== metadata.sheetName)
+      throw err("mismatch");
+    const ws = book.Sheets[metadata.sheetName];
+    if (!ws) throw err("sheetMissing");
+    const range = validateSheet(ws);
+    const cols = range.e.c + 1;
+    const rows = range.e.r;
+    if (cols !== metadata.columnCount ||
+        rows !== metadata.rowCount ||
+        !same(headersOf(ws, cols), metadata.headers))
+      throw err("mismatch");
+
+    for (let r = 1; r <= rows; r++) {
+      for (const [index, codes] of lookups) {
+        const cell = valueCell(ws, r, index);
+        if (cell && (cell.t !== "s" || !codes.has(cell.v)))
+          throw err("missingCode", r + 1, colName(index), String(cell.v));
+      }
+      if (r % 400 === 0) await yieldToBrowser();
+    }
+    if (await digestRows(ws, rows, cols) !== metadata.maskedDigest)
+      throw err("changed");
+
+    const output = makeSheet(rows + 1, cols);
+    for (let c = 0; c < cols; c++)
+      put(output, 0, c, valueCell(ws, 0, c));
+    for (let r = 1; r <= rows; r++) {
+      for (let c = 0; c < cols; c++) {
+        const cell = valueCell(ws, r, c);
+        if (!cell) continue;
+        put(output, r, c, lookups.has(c)
+          ? lookups.get(c).get(cell.v) : cell);
+      }
+      if (r % 400 === 0) await yieldToBrowser();
+    }
+    const blob = xlsxBlob(output, metadata.sheetName, metadata.id);
+    setDownload("restored", blob,
+      `${safeBaseName(excel.name)}_restored.xlsx`);
+    showStatus("restoreStatus", "restoreDone", [], "ok");
+  } catch (e) {
+    showStatus("restoreStatus", "failed", [errorText(e)], "error");
+  } finally {
+    setBusy(false);
+  }
+}
+
+$("language").addEventListener("change", () => {
+  lang = $("language").value;
+  document.documentElement.lang = lang === "zh" ? "zh-Hant" : "en";
+  document.title = tr("title");
+  document.querySelectorAll("[data-i18n]").forEach(node => {
+    node.textContent = tr(node.dataset.i18n);
+  });
+  for (const [id, message] of Object.entries(messages))
+    if (message)
+      showStatus(id, message.key, message.args, message.kind);
+  if (currentSheet) {
+    refreshFields();
+    preview(currentSheet, "sourcePreview");
+  }
+});
+$("sourceFile").addEventListener("change", async () => {
+  if (busy) return;
+  const file = $("sourceFile").files[0];
+  sourceBook = null;
+  currentSheet = null;
+  selected.clear();
+  $("sheetSelect").replaceChildren();
+  $("sheetSelect").disabled = true;
+  $("selectionArea").hidden = true;
+  $("sourceInfo").textContent = "";
+  $("maskButton").disabled = true;
+  setDownload("masked", null);
+  setDownload("map", null);
+  if (!file) return;
+  setBusy(true);
+  showStatus("maskStatus", "loading");
+  try {
+    const book = await readXlsx(file);
+    if (!book.SheetNames.length) throw err("sheetMissing");
+    sourceBook = book;
+    sourceFileName = file.name;
+    for (const name of book.SheetNames) {
+      const option = document.createElement("option");
+      option.value = name;
+      option.textContent = name;
+      $("sheetSelect").append(option);
+    }
+    loadSelectedSheet();
+  } catch (e) {
+    showStatus("maskStatus", "failed", [errorText(e)], "error");
+  } finally {
+    setBusy(false);
+  }
+});
+$("sheetSelect").addEventListener("change", () => {
+  try {
+    loadSelectedSheet();
+  } catch (e) {
+    currentSheet = null;
+    $("selectionArea").hidden = true;
+    $("maskButton").disabled = true;
+    showStatus("maskStatus", "failed", [errorText(e)], "error");
+  }
+});
+$("fieldSearch").addEventListener("input", refreshFields);
+$("selectAll").addEventListener("click", () => {
+  if (!currentSheet) return;
+  const cols = sheetStats().cols;
+  selected = new Set(Array.from({ length: cols }, (_, i) => i));
+  refreshFields();
+});
+$("clearAll").addEventListener("click", () => {
+  selected.clear();
+  refreshFields();
+});
+$("maskButton").addEventListener("click", runMask);
+$("restoreButton").addEventListener("click", runRestore);
+$("downloadMasked").addEventListener("click", () => saveDownload("masked"));
+$("downloadMap").addEventListener("click", () => saveDownload("map"));
+$("downloadRestored").addEventListener("click", () => saveDownload("restored"));
+
+showStatus("libraryStatus",
+  typeof XLSX === "undefined" ? "libFail" : "libOK", [],
+  typeof XLSX === "undefined" ? "error" : "ok");
+</script>
+</body>
+</html>
